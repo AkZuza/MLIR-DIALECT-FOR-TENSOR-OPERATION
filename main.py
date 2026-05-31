@@ -1,143 +1,237 @@
 """
 main.py
 -------
-Entry point — Assignment 10: MLIR Dialect for Tensor Operations
+Reads main.mlir, runs the full compiler pipeline, and produces ./final.
 
-Full pipeline:
-  Phase 1 — Dialect Registration       (9 ops across 5 dialects)
-  Phase 2 — IR Generation              (7 functions, 1D + 2D tensors)
-  Phase 3 — IR Verification            (valid IR + shape mismatch catching)
-  Phase 4 — Dead Code Elimination      (removes unused ops)
-  Phase 5 — Constant Folding           (compile-time evaluation)
-  Phase 6 — Op Fusion                  (add + relu -> add_relu)
-  Phase 7 — Lowering Pass              (tensor_ops -> arith + math)
+Pipeline:
+  Phase 1 — Parse          read main.mlir, build MLIR module
+  Phase 2 — Verify         SSA correctness + type checking
+  Phase 3 — DCE            remove unused operations
+  Phase 4 — Constant Fold  evaluate compile-time constants
+  Phase 5 — Op Fusion      merge add + relu -> add_relu
+  Phase 6 — Lowering       tensor_ops.* -> arith.* / math.*
+  Phase 7 — LLVM IR        emit llvmlite LLVM IR (.ll format)
+  Phase 8 — Compile        llvmlite -> object file, clang -> ./final
+  Phase 9 — Run            execute ./final and print the result
+
+Usage:
+    python main.py               (reads main.mlir)
+    python main.py other.mlir    (reads a different file)
 """
 
-from xdsl.printer import Printer
 import sys
+import io
+import os
+import subprocess
+import tempfile
 
-from ir_builder import build_module, build_context
+from xdsl.parser import Parser
+from xdsl.printer import Printer
+from xdsl.dialects import func
+from xdsl.transforms.dead_code_elimination import DeadCodeElimination
+from xdsl.pattern_rewriter import GreedyRewritePatternApplier, PatternRewriteWalker
+
+import llvmlite.binding as ll_binding
+import llvmlite.ir as ll_ir
+
+from ir_builder import build_context
 from passes import (
-    run_dce_demo, run_constant_folding_demo,
-    run_op_fusion_demo, run_lowering_demo
+    ConstantFoldAdd, ConstantFoldSub, ConstantFoldMul, ConstantFoldDiv,
+    FuseAddRelu,
+    LowerTensorAdd, LowerTensorSub, LowerTensorMul, LowerTensorDiv,
+    LowerTensorRelu, LowerTensorSigmoid, LowerTensorAddRelu,
 )
-from verifier import run_verifier_demo, run_type_safety_demo
+from codegen import LLVMCodegen
 
-W = 62
+W   = 64
+SEP = "=" * W
+
 
 def header(title: str):
-    print(f"\n{'=' * W}")
+    print(f"\n{SEP}")
     print(f"  {title}")
-    print(f"{'=' * W}\n")
+    print(f"{SEP}\n")
+
+
+def sprint(module) -> str:
+    buf = io.StringIO()
+    Printer(stream=buf).print_op(module)
+    return buf.getvalue()
+
+
+def apply_passes(module, patterns, ctx):
+    greedy = GreedyRewritePatternApplier(patterns, ctx=ctx)
+    PatternRewriteWalker(greedy).rewrite_module(module)
+
+
+def get_function_name(module) -> str:
+    for op in module.body.blocks[0].ops:
+        if isinstance(op, func.FuncOp):
+            return op.sym_name.data
+    raise ValueError("No func.func found in module")
 
 
 def main():
-    printer = Printer(stream=sys.stdout)
+    mlir_file = sys.argv[1] if len(sys.argv) > 1 else "main.mlir"
 
-    print("=" * W)
-    print("   Assignment 10: MLIR Dialect for Tensor Operations")
-    print("=" * W)
-    print("   Dialect   : tensor_ops")
-    print("   Ops       : add, sub, mul, div, relu, sigmoid,")
-    print("               transpose, matmul, add_relu (fused)")
-    print("   Tensors   : tensor<4xf32>  tensor<2x3xf32>  tensor<3x2xf32>")
-    print("   Passes    : DCE, Constant Folding, Op Fusion, Lowering")
+    if not os.path.exists(mlir_file):
+        print(f"Error: '{mlir_file}' not found.")
+        print("Create main.mlir with a tensor_ops function and re-run.")
+        sys.exit(1)
 
-    # ── Phase 1 ───────────────────────────────────────────────
-    header("Phase 1: Dialect Registration")
-    ctx, module = build_module()
-    print("  Loaded dialects:")
-    print("    builtin     — f32, i32, TensorType, ModuleOp")
-    print("    arith       — constant, addf, subf, mulf, divf, negf, maximumf")
-    print("    func        — function definition and return")
-    print("    tensor      — from_elements (tensor construction)")
-    print("    math        — exp (used in sigmoid lowering)")
-    print("    tensor_ops  — CUSTOM dialect [our dialect]:")
-    print("                  add, sub, mul, div       (binary)")
-    print("                  relu, sigmoid            (unary/activation)")
-    print("                  transpose, matmul        (2D shape ops)")
-    print("                  add_relu                 (fused)")
-    print("\n  [OK] All dialects registered successfully.")
+    print(SEP)
+    print(f"  tensor_ops Compiler")
+    print(f"  Source : {mlir_file}")
+    print(f"  Output : ./final")
+    print(SEP)
 
-    # ── Phase 2 ───────────────────────────────────────────────
-    header("Phase 2: IR Generation — All Ops + 1D/2D Tensors")
-    printer.print_op(module)
-    print()
-    print("  IR Notes:")
-    print("    tensor.from_elements  — builds tensor from scalar constants")
-    print("    tensor<4xf32>         — 1D tensor (4 floats)")
-    print("    tensor<2x3xf32>       — 2D tensor (2 rows, 3 cols)")
-    print("    tensor<3x2xf32>       — transposed result shape")
-    print("    tensor<2x2xf32>       — matmul output shape")
-    print("    full_pipeline_demo    — mul(input,weight)->relu->add(bias)")
+    # ── Phase 1: Parse ────────────────────────────────────────────────────────
+    header("Phase 1: Parse  (reading main.mlir)")
 
-    # ── Phase 3 ───────────────────────────────────────────────
-    header("Phase 3: IR Verification + Shape Mismatch Checker")
-    ctx2 = build_context()
-    run_verifier_demo(ctx2, printer)
-    run_type_safety_demo(ctx2)
+    src = open(mlir_file).read()
+    ctx = build_context()
+    module = Parser(ctx, src).parse_module()
 
-    # ── Phase 4 ───────────────────────────────────────────────
-    header("Phase 4: Optimization — Dead Code Elimination (DCE)")
-    print("  Unused ops (results never read) are removed automatically.\n")
-    ctx3 = build_context()
-    run_dce_demo(ctx3, printer)
+    fn_name = get_function_name(module)
+    print(f"  Function : @{fn_name}\n")
+    print(sprint(module))
 
-    # ── Phase 5 ───────────────────────────────────────────────
-    header("Phase 5: Optimization — Constant Folding")
-    print("  When both inputs are compile-time constants,")
-    print("  the op is replaced with its pre-computed result.\n")
-    print("    tensor_ops.add(3.0, 4.0)  =>  arith.constant 7.0")
-    print("    tensor_ops.mul(6.0, 2.0)  =>  arith.constant 12.0\n")
-    ctx4 = build_context()
-    run_constant_folding_demo(ctx4, printer)
+    # ── Phase 2: Verify ───────────────────────────────────────────────────────
+    header("Phase 2: Verify  (SSA + type checking)")
 
-    # ── Phase 6 ───────────────────────────────────────────────
-    header("Phase 6: Optimization — Op Fusion (add + relu -> add_relu)")
-    print("  When tensor_ops.add is immediately followed by tensor_ops.relu")
-    print("  and the add result has only one use, they are fused into")
-    print("  a single tensor_ops.add_relu op — fewer ops, faster execution.\n")
-    ctx5 = build_context()
-    run_op_fusion_demo(ctx5, printer)
+    try:
+        module.verify()
+        print("  [OK] IR is valid — all SSA values defined before use,")
+        print("       all operand types are consistent.\n")
+    except Exception as e:
+        print(f"  [ERROR] Verification failed: {e}")
+        sys.exit(1)
 
-    # ── Phase 7 ───────────────────────────────────────────────
-    header("Phase 7: Lowering Pass — tensor_ops -> arith + math")
-    print("  Converts our high-level dialect down to standard MLIR:")
-    print("    tensor_ops.add       ->  arith.addf")
-    print("    tensor_ops.sub       ->  arith.subf")
-    print("    tensor_ops.mul       ->  arith.mulf")
-    print("    tensor_ops.div       ->  arith.divf")
-    print("    tensor_ops.relu      ->  arith.constant(0.0) + arith.maximumf")
-    print("    tensor_ops.sigmoid   ->  arith.negf + math.exp + arith.addf + arith.divf")
-    print("    tensor_ops.transpose ->  tensor.transpose")
-    print("    tensor_ops.matmul    ->  tensor.matmul")
-    print("    tensor_ops.add_relu  ->  arith.addf + arith.maximumf (fused)\n")
-    ctx6 = build_context()
-    run_lowering_demo(ctx6, printer)
+    # ── Phase 3: Dead Code Elimination ────────────────────────────────────────
+    header("Phase 3: Dead Code Elimination")
 
-    # ── Summary ───────────────────────────────────────────────
-    header("Summary")
-    print("  Custom dialect 'tensor_ops' — 9 operations:")
-    print("    Binary : add, sub, mul, div")
-    print("    Unary  : relu, sigmoid")
-    print("    2D     : transpose, matmul")
-    print("    Fused  : add_relu")
-    print()
-    print("  7 IR functions built:")
-    print("    tensor_add_relu_demo    tensor_sub_mul_demo")
-    print("    tensor_div_demo         tensor_sigmoid_demo")
-    print("    tensor_transpose_demo   tensor_matmul_demo")
-    print("    full_pipeline_demo      (ML forward pass)")
-    print()
-    print("  4 passes demonstrated:")
-    print("    Dead Code Elimination   — removes unused ops")
-    print("    Constant Folding        — compile-time evaluation")
-    print("    Op Fusion               — add+relu -> add_relu")
-    print("    Lowering                — tensor_ops -> arith+math")
-    print()
-    print("  Pipeline:")
-    print("    IR Build -> Verify -> DCE -> Fold -> Fuse -> Lower -> arith")
-    print(f"\n{'=' * W}\n")
+    before = sprint(module)
+    DeadCodeElimination().apply(ctx, module)
+    after = sprint(module)
+
+    if before == after:
+        print("  No dead code found — IR unchanged.\n")
+    else:
+        print("  Removed unused operations:\n")
+    print(after)
+
+    # ── Phase 4: Constant Folding ─────────────────────────────────────────────
+    header("Phase 4: Constant Folding")
+
+    before = sprint(module)
+    apply_passes(module, [
+        ConstantFoldAdd(), ConstantFoldSub(),
+        ConstantFoldMul(), ConstantFoldDiv(),
+    ], ctx)
+    DeadCodeElimination().apply(ctx, module)
+    after = sprint(module)
+
+    if before == after:
+        print("  No constant-foldable ops found — IR unchanged.\n")
+    else:
+        print("  Compile-time constants evaluated:\n")
+    print(after)
+
+    # ── Phase 5: Op Fusion ────────────────────────────────────────────────────
+    header("Phase 5: Op Fusion  (add + relu -> add_relu)")
+
+    before = sprint(module)
+    apply_passes(module, [FuseAddRelu()], ctx)
+    after = sprint(module)
+
+    if before == after:
+        print("  No fuseable add+relu pairs found — IR unchanged.\n")
+    else:
+        print("  Fused add + relu into add_relu:\n")
+    print(after)
+
+    # ── Phase 6: Lowering ─────────────────────────────────────────────────────
+    header("Phase 6: Lowering  (tensor_ops -> arith + math)")
+
+    print("  Before:\n")
+    print(sprint(module))
+
+    apply_passes(module, [
+        LowerTensorAdd(), LowerTensorSub(), LowerTensorMul(), LowerTensorDiv(),
+        LowerTensorRelu(), LowerTensorSigmoid(), LowerTensorAddRelu(),
+    ], ctx)
+
+    lowered = sprint(module)
+    print("  After  (no tensor_ops.* remain):\n")
+    print(lowered)
+
+    if "tensor_ops." in lowered:
+        print("  [ERROR] Some tensor_ops.* ops were not lowered.")
+        sys.exit(1)
+    print("  [OK] All tensor_ops.* ops eliminated.\n")
+
+    # ── Phase 7: LLVM IR ──────────────────────────────────────────────────────
+    header("Phase 7: LLVM IR  (llvmlite codegen)")
+
+    cg = LLVMCodegen()
+    cg.codegen_module(module)
+    llvm_ir = cg.get_ir()
+    print(llvm_ir)
+
+    # ── Phase 8: Compile to ./final ───────────────────────────────────────────
+    header("Phase 8: Compile  (object file -> ./final)")
+
+    ll_binding.initialize_native_target()
+    ll_binding.initialize_native_asmprinter()
+
+    ll_mod = ll_binding.parse_assembly(llvm_ir)
+    ll_mod.verify()
+    target = ll_binding.Target.from_default_triple()
+    tm     = target.create_target_machine()
+    obj_bytes = tm.emit_object(ll_mod)
+
+    exe_path = "./final"
+    with tempfile.TemporaryDirectory() as tmp:
+        obj_path = os.path.join(tmp, "out.o")
+        c_path   = os.path.join(tmp, "main.c")
+
+        with open(obj_path, "wb") as f:
+            f.write(obj_bytes)
+
+        with open(c_path, "w") as f:
+            f.write("#include <stdio.h>\n")
+            f.write(f"float {fn_name}();\n")
+            f.write("int main() {\n")
+            f.write(f"    printf(\"%f\\n\", (double){fn_name}());\n")
+            f.write("    return 0;\n")
+            f.write("}\n")
+
+        result = subprocess.run(
+            ["clang", c_path, obj_path, "-o", exe_path, "-lm"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            print(f"  [ERROR] clang failed:\n{result.stderr}")
+            sys.exit(1)
+
+    print(f"  [OK] Compiled:  {mlir_file}  ->  {exe_path}\n")
+    print(f"  Object code : llvmlite -> ELF .o ({len(obj_bytes)} bytes)")
+    print(f"  Linked with : clang (C main wrapper calls @{fn_name})")
+    print(f"  Executable  : {exe_path}")
+
+    # ── Phase 9: Run ──────────────────────────────────────────────────────────
+    header("Phase 9: Run  (executing ./final)")
+
+    run = subprocess.run([exe_path], capture_output=True, text=True)
+    output = run.stdout.strip()
+
+    print(f"  $ ./final")
+    print(f"  {output}\n")
+    print(f"  @{fn_name}() returned  {output}")
+
+    print(f"\n{SEP}")
+    print(f"  Done.  Edit main.mlir and re-run  python main.py")
+    print(f"{SEP}\n")
 
 
 if __name__ == "__main__":
