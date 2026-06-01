@@ -1,88 +1,195 @@
-# MLIR Dialect for Tensor Operations
+# 🚀 MLIR Dialect for Tensor Operations
 
-This repository implements a custom tensor computation dialect named `tensor_ops` using the `xdsl` Python IR framework. It demonstrates:
+A complete, state-of-the-art compiler pipeline that implements a custom MLIR dialect named `tensor_ops` using the **xDSL** Python IR framework, lowers it through standard dialects, translates it to LLVM IR using **llvmlite**, and compiles it into a **native, cross-platform executable** via **clang**.
 
-- custom dialect and operation definitions,
-- IR construction for tensor programs,
-- verification and shape safety checks,
-- optimization passes,
-- lowering from the custom dialect into standard MLIR dialects.
+Designed to showcase the fundamental concepts of modern ML compilation pipelines (like TensorFlow XLA and PyTorch TorchScript/TorchMLIR), this project demonstrates a highly robust, dual-frontend, 9-phase compiler from high-level mathematical specifications down to machine code.
 
-## Project Overview
+---
 
-The `tensor_ops` dialect exposes higher-level tensor operations on tensors of floating-point values, including:
+## 🏗️ Architecture & Compilation Pipeline
 
-- Binary elementwise ops: `add`, `sub`, `mul`, `div`
-- Unary activation ops: `relu`, `sigmoid`
-- 2D tensor ops: `transpose`, `matmul`
-- Fused composite op: `add_relu`
+This compiler operates on a **9-phase structured pipeline** that cleanly orchestrates parsing, optimization, lowering, and native code generation.
 
-## Key Files
-
-- `dialect.py`
-  - Defines the `tensor_ops` dialect and all custom operations.
-  - Uses `xdsl.irdl` to declare operands, results, and operation names.
-
-- `ir_builder.py`
-  - Builds example MLIR modules and functions using the dialect.
-  - Contains demo input tensors and IR generation for 1D and 2D tensor cases.
-
-- `passes.py`
-  - Implements demonstration passes for the `tensor_ops` IR:
-    - dead code elimination (DCE),
-    - constant folding,
-    - add + relu fusion,
-    - lowering to standard `arith`, `math`, `tensor`, and `linalg` dialects.
-  - Includes support for lowering `tensor_ops.transpose` and `tensor_ops.matmul` to `linalg` ops.
-
-- `verifier.py`
-  - Validates MLIR correctness and SSA structure.
-  - Adds tensor shape safety checks for binary ops, transpose, and matmul.
-
-- `main.py`
-  - Runs the full example pipeline and prints human-readable summaries for each phase.
-
-- `tests.py`
-  - A small unit test suite that verifies dialect registration, IR verification, pass execution, and type safety checks.
-
-## What this project demonstrates
-
-- How to define a custom MLIR dialect in Python using `xdsl`.
-- How to build a simple tensor computation IR programmatically.
-- How to verify IR structure and types.
-- How to implement optimization and transformation passes.
-- How to lower custom ops into standard dialect operations.
-
-## Requirements
-
-- Python 3.11+
-- `xdsl` package installed in the active Python environment
-
-## Usage
-
-Run the full pipeline:
-
-```bash
-python main.py
+```
+                  [ MLIR Frontend (.mlir) ]             [ C Frontend (.c) ]
+                              │                                  │
+                              │ (main.py)                        │ (parse.py)
+                              └─────────────────┬────────────────┘
+                                                │
+                                                ▼
+       Phase 1: Parse .................... Reads source into in-memory xDSL MLIR module
+                                                │
+                                                ▼
+       Phase 2: Verify ................... Validates SSA structure and type safety checks
+                                                │
+                                                ▼
+       Phase 3: DCE ...................... Removes dead operations and unused constants
+                                                │
+                                                ▼
+       Phase 4: Constant Fold ............ Evaluates constant f32 operations at compile time
+                                                │
+                                                ▼
+       Phase 5: Op Fusion ................ Merges adjacent (add -> relu) into fused add_relu
+                                                │
+                                                ▼
+       Phase 6: Lowering ................. Translates high-level custom ops to standard MLIR
+                                           (tensor_ops.* -> arith.* / math.* / linalg.*)
+                                                │
+                                                ▼
+       Phase 7: LLVM IR Codegen .......... Emits LLVM IR assembly using llvmlite
+                                                │
+                                                ▼
+       Phase 8: Compile & Link ........... Clang compiles .ll + C wrapper -> native binary
+                                                │
+                                                ▼
+       Phase 9: Run ...................... Executes compiled binary and returns float
 ```
 
-Run the unit tests:
+---
 
-```bash
-python -m unittest tests.py
+## 🗃️ Codebase & File Structure
+
+The project has a modular, clean structure separating the dialect definition, optimizations, lowering, codegen, examples, and tests:
+
+```
+ROOT
+├── main.py               — MLIR frontend: parses .mlir, runs 9-phase pipeline, compiles to executable
+├── parse.py              — C frontend: parses restricted C subset -> tensor_ops MLIR -> executable
+├── dialect.py            — Custom tensor_ops dialect: 9 operations across 4 categories
+├── ir_builder.py         — Programmatic IR construction helpers and 7 demonstration pipelines
+├── passes.py             — Optimization and lowering passes (DCE, Constant Folding, Op Fusion, Lowering)
+├── codegen.py            — llvmlite LLVM IR generation and cross-platform clang compilation driver
+├── llvm_backend.py       — MLIR-to-MLIR lowering from standard arith/math -> LLVM dialect
+├── verifier.py           — Custom IR verification and static shape/dimension safety checker
+├── main.mlir             — Default MLIR source program (single-neuron forward pass representation)
+├── main.c                — Default C source program (equivalent restricted C program)
+├── tests.py              — Smoke test suite validating compiler components and pipelines
+├── test_demo.py          — Extensive targeted feature tests (31 unit tests)
+├── build.sh              — Cross-platform shell script for compiling sources and running all test suites
+├── run.sh                — Cross-platform execution script for compiling main.mlir
+├── .gitignore            — Git exclusion settings
+│
+├── example/              — Stage-by-stage demo scripts (ideal for live presentations)
+│   ├── 01_dialect.py     — Dialect registration demo
+│   ├── 02_ir_build.py    — Programmatic SSA IR construction demo
+│   ├── 03_verify.py      — Static verification and shape checking demo
+│   ├── 04_passes.py      — DCE, constant folding, and op fusion demo
+│   ├── 05_lower.py       — Dialect lowering to standard MLIR dialects demo
+│   └── 06_llvm.py        — xDSL LLVM dialect lowering demo
+│
+├── tests/                — Advanced verification infrastructure
+│   ├── driver.py         — Generic MLIR test driver (reads .mlir, runs custom passes, prints output)
+│   ├── test_llvm_codegen.py — 22 end-to-end integration tests (source code -> compiled execution)
+│   └── mlir/             — 9 specialized MLIR test programs
+│       ├── add_relu.mlir, constant_fold.mlir, dce.mlir, forward_pass.mlir, fusion.mlir,
+│       ├── matmul.mlir, sigmoid.mlir, sub_mul_div.mlir, transpose.mlir
+│
+└── build/                — Auto-generated compilation artifacts (gitignored)
+    └── <fn_name>/
+        ├── out.ll        — Generated LLVM assembly language text
+        ├── out.o         — Object file
+        ├── main.c        — Generated C entry point wrapper
+        └── out(.exe)     — Linked native executable binary
 ```
 
-Run the provided shell scripts:
+---
+
+## 🎨 The Custom Dialect (`tensor_ops`)
+
+The `tensor_ops` dialect is defined programmatically in [dialect.py](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/dialect.py) using the `xdsl` framework. It declares 9 operations across 4 categories:
+
+### 1. Binary Operations
+Element-wise scalar/tensor ops that accept two `f32` or `tensor<...xf32>` inputs and return a result of the same type:
+* `tensor_ops.add` — element-wise addition
+* `tensor_ops.sub` — element-wise subtraction
+* `tensor_ops.mul` — element-wise multiplication
+* `tensor_ops.div` — element-wise division
+
+### 2. Unary Activation Operations
+Non-linear activation functions commonly used in Neural Networks:
+* `tensor_ops.relu` — Rectified Linear Unit activation: $f(x) = \max(x, 0)$
+* `tensor_ops.sigmoid` — Logistic sigmoid activation: $f(x) = \frac{1}{1 + e^{-x}}$
+
+### 3. 2D Tensor Shape Operations
+High-level multidimensional operators:
+* `tensor_ops.transpose` — transposes a 2D tensor: `tensor<MxNxf32>` $\rightarrow$ `tensor<NxMxf32>`
+* `tensor_ops.matmul` — matrix multiplication: `tensor<MxKxf32>` $\times$ `tensor<KxNxf32>` $\rightarrow$ `tensor<MxNxf32>`
+
+### 4. Fused Operations
+An optimized composite operator produced dynamically by compiler passes:
+* `tensor_ops.add_relu` — fused element-wise addition and ReLU: $f(a, b) = \max(a + b, 0)$
+
+---
+
+## ⚙️ Prerequisites & Verification
+
+### Prerequisites
+* **Python 3.11+**
+* **LLVM Clang Compiler** (must be available in your system path as `clang`)
+* **Required Libraries** (automatically verified and compiled):
+  * `xdsl` (0.65.0+) — Python MLIR framework
+  * `llvmlite` (0.47.0+) — Python LLVM IR binding library
+
+### Quick Build & Test Execution
+Run the robust, cross-platform build script to verify your setup, check source syntax, and run the entire test suite (~57 automated tests):
 
 ```bash
+# On Linux or Windows (Git Bash/PowerShell)
 ./build.sh
-./run.sh
 ```
 
-## Additional Documentation
+---
 
-- `DESIGN.md` — approach, architecture, and alternatives
-- `IMPLEMENTATION.md` — file-level implementation and MLIR details
-- `EVALUATION.md` — measurable evaluation, test coverage, and comparison
+## 🚀 Running the Compiler Frontends
 
+### 1. MLIR Frontend
+The MLIR frontend compiles a `.mlir` source file. The default source is [main.mlir](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/main.mlir), representing a single neural layer:
 
+```bash
+# Run the default pipeline
+python main.py
+
+# Or run using the cross-platform shell script
+./run.sh
+
+# Or compile a custom MLIR file
+python main.py tests/mlir/matmul.mlir
+```
+
+### 2. C Frontend
+The C frontend reads a restricted C subset, parses it using robust regex tokenization, converts it to `tensor_ops` MLIR, and runs the entire 9-phase compilation pipeline:
+
+```bash
+# Compile and execute a C source file
+python parse.py main.c
+```
+
+---
+
+## 🧪 Comprehensive Test Suites
+
+This project features rigorous testing to guarantee reliability across different host operating systems (Windows and Linux):
+
+1. **Smoke Tests** (`tests.py`): Quick verification of dialect structure, verifier checks, and pipeline runs.
+   ```bash
+   python -m unittest tests.py
+   ```
+2. **Targeted Feature Tests** (`test_demo.py`): 31 assertions validating dialect registration, SSA graph generation, constant folding math, shape-safety verification, and op-fusion rewrites.
+   ```bash
+   python test_demo.py
+   ```
+3. **End-to-End Codegen Integration Tests** (`tests/test_llvm_codegen.py`): 22 tests verifying that high-level MLIR/C sources successfully compile to native executables and return mathematically exact float results.
+   ```bash
+   python tests/test_llvm_codegen.py
+   ```
+
+---
+
+## 📖 Guided Documentation
+
+To explore the architecture and implementation in deeper detail, refer to the following comprehensive guides:
+* [DESIGN.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/DESIGN.md) — Detailed compiler design decisions, lowering tables, and platform compatibility.
+* [IMPLEMENTATION.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/IMPLEMENTATION.md) — Deep dive into class structures, pattern rewrites, regex parsers, and LLVM backend mappings.
+* [EVALUATION.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/EVALUATION.md) — Metrics, manual and automated verification plans, and comparative analysis against baselines.
+* [PRESENTATION.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/PRESENTATION.md) — Step-by-step visual demonstration guide, perfect for showcases and live slide-based explanations.
+* [STEPS.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/STEPS.md) — Step-by-step tutorial on compiling custom code and extending the compiler dialect.

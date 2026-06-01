@@ -42,7 +42,13 @@ class TestTensorOpsProject(unittest.TestCase):
         run_type_safety_demo(ctx)
 
     def test_main_pipeline_runs(self):
-        main.main()
+        import sys
+        old_argv = sys.argv
+        sys.argv = [sys.argv[0], "main.mlir"]
+        try:
+            main.main()
+        finally:
+            sys.argv = old_argv
 
 
 if __name__ == '__main__':
