@@ -62,6 +62,18 @@ To parse a C source file, translate it into MLIR, and compile it:
 python parse.py main.c
 ```
 
+This compiles your C code (e.g., `main.c` containing the function `forward()`) and generates a dedicated native executable and compilation artifacts inside the `build/forward/` subdirectory.
+
+To manually execute the compiled native binary at any time, run:
+* **Windows (PowerShell or CMD)**:
+  ```powershell
+  .\build\forward\out.exe
+  ```
+* **Linux / macOS / WSL**:
+  ```bash
+  ./build/forward/out
+  ```
+
 ---
 
 ## 🧪 3. Running Verification & Tests
