@@ -75,11 +75,21 @@ ROOT
 │   ├── 03_verify.py      — Static verification and shape checking demo
 │   ├── 04_passes.py      — DCE, constant folding, and op fusion demo
 │   ├── 05_lower.py       — Dialect lowering to standard MLIR dialects demo
-│   └── 06_llvm.py        — xDSL LLVM dialect lowering demo
+│   ├── 06_llvm.py        — xDSL LLVM dialect lowering demo
+│   └── c/                — C frontend example programs (python parse.py example/c/<file>.c)
+│       ├── 01_neuron.c              — single neuron with infix expressions
+│       ├── 02_expressions.c         — precedence, parentheses, unary minus, reassignment
+│       ├── 03_matrix_elementwise.c  — elementwise matrix math + scalar broadcast
+│       ├── 04_matmul.c              — matrix multiplication returning a matrix
+│       ├── 05_transpose.c           — transpose feeding a matmul (Gram matrix)
+│       ├── 06_mlp_forward.c         — complete 2-layer MLP forward pass
+│       ├── 07_vectors.c             — 1-D vectors: elementwise math and broadcast
+│       └── 08_optimizer_passes.c    — DCE, constant folding, and fusion in action
 │
 ├── tests/                — Advanced verification infrastructure
 │   ├── driver.py         — Generic MLIR test driver (reads .mlir, runs custom passes, prints output)
-│   ├── test_llvm_codegen.py — 22 end-to-end integration tests (source code -> compiled execution)
+│   ├── test_c_frontend.py   — 53 C frontend tests (expressions, matrices, passes, examples, error diagnostics)
+│   ├── test_llvm_codegen.py — 23 end-to-end integration tests (source code -> compiled execution)
 │   └── mlir/             — 9 specialized MLIR test programs
 │       ├── add_relu.mlir, constant_fold.mlir, dce.mlir, forward_pass.mlir, fusion.mlir,
 │       ├── matmul.mlir, sigmoid.mlir, sub_mul_div.mlir, transpose.mlir
@@ -139,7 +149,7 @@ An optimized composite operator produced dynamically by compiler passes:
   * `llvmlite` (0.47.0+) — Python LLVM IR binding library
 
 ### Quick Build & Test Execution
-Run the robust, cross-platform build script to verify your setup, check source syntax, and run the entire test suite (~58 automated tests):
+Run the robust, cross-platform build script to verify your setup, check source syntax, and run the entire test suite (~110 automated tests):
 
 ```bash
 # On Linux, macOS, WSL, or Windows (Git Bash/PowerShell)
@@ -165,12 +175,38 @@ python main.py tests/mlir/matmul.mlir
 ```
 
 ### 2. C Frontend
-The C frontend reads a restricted C subset, parses it using a regular-expression tokenizer, translates it into `tensor_ops` MLIR, and runs the entire 9-phase compilation pipeline:
+The C frontend reads a restricted C subset, parses it with a tokenizer + recursive-descent parser, translates it into `tensor_ops` MLIR, and runs the entire 9-phase compilation pipeline:
 
 ```bash
 # Compile and execute a C source file
 python parse.py main.c
+
+# Or any of the ready-made examples
+python parse.py example/c/06_mlp_forward.c
 ```
+
+The supported C subset covers traditional C expressions and constant-shaped float matrices:
+
+```c
+float forward() {
+    float x = 3.0;
+    float y = -x * 2.0 + 10.0;                  // infix precedence, unary minus
+    y = y / (1.0 + 1.0);                        // parentheses, reassignment
+
+    float A[2][3] = {{1, 2, 3}, {4, 5, 6}};     // 2-D matrix literals
+    float T[3][2] = transpose(A);               // transpose
+    float G[3][3] = matmul(T, A);               // matrix multiplication
+    float H[3][3] = relu(G * 0.1 - y);          // elementwise + scalar broadcast
+    return H;                                   // scalar or matrix return
+}
+```
+
+Notes:
+* `+ - * /` on two same-shape matrices are elementwise; a scalar operand broadcasts (e.g. `A * 2.0`).
+* `relu` / `sigmoid` apply elementwise to matrices.
+* Matrix initializer elements may be scalar expressions: `{{x, x * 2.0}, {0, 1}}`.
+* Shape errors (mismatched elementwise shapes, bad `matmul` dimensions, wrong initializer counts) are caught at parse time with line numbers.
+* The result of the compiled binary is shown in a clearly marked `PROGRAM OUTPUT` banner in Phase 9.
 
 #### Compilation & Execution Artifacts
 When you compile a C source file, the compiler writes output artifacts inside the `build/<function_name>/` directory. For `main.c`, the function is named `forward`, so the compiler creates the directory `build/forward/` containing:
@@ -204,9 +240,13 @@ This project features rigorous testing to guarantee reliability across different
    ```bash
    python test_demo.py
    ```
-3. **End-to-End Codegen Integration Tests** (`tests/test_llvm_codegen.py`): 22 tests verifying that high-level MLIR/C sources successfully compile to native executables and return mathematically exact float results.
+3. **End-to-End Codegen Integration Tests** (`tests/test_llvm_codegen.py`): 23 tests verifying that high-level MLIR/C sources successfully compile to native executables and return mathematically exact float results.
    ```bash
    python tests/test_llvm_codegen.py
+   ```
+4. **C Frontend Tests** (`tests/test_c_frontend.py`): 53 tests covering the expression parser (precedence, parentheses, reassignment), matrix operations (elementwise, broadcast, matmul, transpose), optimizer passes (DCE, folding, fusion), the exact output of every `example/c/*.c` program, and 22 negative tests asserting that malformed programs (syntax errors, bad shapes, wrong arity, illegal assignments) are rejected with precise line-numbered diagnostics.
+   ```bash
+   python tests/test_c_frontend.py
    ```
 
 ---
@@ -214,6 +254,7 @@ This project features rigorous testing to guarantee reliability across different
 ## 📖 Guided Documentation
 
 To explore the architecture and implementation in deeper detail, refer to the following comprehensive guides:
+* [BUILD_AND_RUN.md](BUILD_AND_RUN.md) — Practical setup, build, run, and test guide with a full catalog of example programs and expected outputs.
 * [DESIGN.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/DESIGN.md) — Detailed compiler design decisions, lowering tables, and platform compatibility.
 * [IMPLEMENTATION.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/IMPLEMENTATION.md) — Deep dive into class structures, pattern rewrites, regex parsers, and LLVM backend mappings.
 * [EVALUATION.md](file:///c:/projects/MLIR%203/MLIR-DIALECT-FOR-TENSOR-OPERATION/EVALUATION.md) — Metrics, manual and automated verification plans, and comparative analysis against baselines.

@@ -3,24 +3,22 @@
 // Source program in a restricted C subset.
 // Run:  python parse.py main.c
 //
-// Supported statements (one per line, in order):
-//   float <name> = <number>;           constant
-//   float <name> = add(<a>, <b>);      addition
-//   float <name> = sub(<a>, <b>);      subtraction
-//   float <name> = mul(<a>, <b>);      multiplication
-//   float <name> = div(<a>, <b>);      division
-//   float <name> = relu(<x>);          max(x, 0)
-//   float <name> = sigmoid(<x>);       1 / (1 + exp(-x))
-//   return <name>;
+// The frontend supports traditional C expressions and matrices:
+//   float x = a * b + c;                     infix arithmetic with precedence
+//   float y = relu(x * 2.0) - 1.0;           parentheses, calls, literals
+//   x = x / 2.0;                             reassignment
+//   float A[2][3] = {{1, 2, 3},{4, 5, 6}};   matrix declarations
+//   float B[3][2] = transpose(A);            transpose
+//   float C[2][2] = matmul(A, B);            matrix multiplication
+//   float D[2][2] = relu(C * 0.5 + 1.0);     elementwise + scalar broadcast
+//   return D;                                scalar or matrix return
 //
-// The function must be named forward() and return float.
+// Legacy call forms add(a,b), sub(a,b), mul(a,b), div(a,b) still work.
+// More examples: example/c/*.c
 
 float forward() {
-    float inp    = 2.0;
+    float input  = 2.0;
     float weight = 1.5;
     float bias   = 0.5;
-    float product   = mul(inp, weight);
-    float activated = relu(product);
-    float output    = add(activated, bias);
-    return output;
+    return relu(input * weight) + bias;
 }

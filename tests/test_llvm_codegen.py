@@ -28,17 +28,18 @@ from xdsl.ir import Block, Region
 from xdsl.pattern_rewriter import GreedyRewritePatternApplier, PatternRewriteWalker
 from xdsl.transforms.dead_code_elimination import DeadCodeElimination
 
-from ir_builder import build_context
+from ir_builder import build_context, make_tensor_2d
 from dialect import (
     TensorAddOp, TensorSubOp, TensorMulOp, TensorDivOp,
-    TensorReluOp, TensorSigmoidOp,
+    TensorReluOp, TensorSigmoidOp, TensorMatmulOp,
 )
 from passes import (
     ConstantFoldAdd, ConstantFoldMul,
     LowerTensorAdd, LowerTensorSub, LowerTensorMul, LowerTensorDiv,
-    LowerTensorRelu, LowerTensorSigmoid, LowerTensorAddRelu,
+    LowerTensorRelu, LowerTensorSigmoid, LowerTensorAddRelu, LowerTensorMatmul,
 )
-from codegen import LLVMCodegen, compile_and_run
+from codegen import LLVMCodegen, compile_and_run, compile_and_run_tensor
+from xdsl.dialects.builtin import TensorType
 
 SEP  = "-" * 64
 SEP2 = "=" * 64
@@ -509,6 +510,53 @@ class TestLLVMIRContent(unittest.TestCase):
         llvm_ir = self._lower_and_ir(module, ctx)
         self.assertIn('define float @"my_relu"', llvm_ir)
         print(f"\n[PASS] LLVM IR defines function @my_relu")
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 7. matmul — source to executable (tensor<...xf32> result, via out-pointer)
+# ═════════════════════════════════════════════════════════════════════════════
+
+class TestMatmulExecution(unittest.TestCase):
+    """tensor_ops.matmul -> linalg.matmul compiled to native code and executed."""
+
+    def _build_matmul(self) -> tuple[ModuleOp, Context, list[int]]:
+        # A (2x3) @ B (3x2) -> (2x2), matching tests/mlir/matmul.mlir
+        ctx = build_context()
+        ops_a, a = make_tensor_2d([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3)
+        ops_b, b = make_tensor_2d([7.0, 8.0, 9.0, 10.0, 11.0, 12.0], 3, 2)
+        out_shape = [2, 2]
+        mm  = TensorMatmulOp(a, b, TensorType(f32, out_shape))
+        ret = func.ReturnOp(mm.results[0])
+        block  = Block(ops_a + ops_b + [mm, ret])
+        module = ModuleOp([func.FuncOp("matmul_fn", ([], [TensorType(f32, out_shape)]), Region([block]))])
+        return module, ctx, out_shape
+
+    def test_matmul_compiles_and_runs(self):
+        """A(2x3) @ B(3x2) -> [[58, 64], [139, 154]]"""
+        module, ctx, shape = self._build_matmul()
+        source_ir = sprint(module)
+
+        apply_passes(module, [LowerTensorMatmul()], ctx)
+        lowered_ir = sprint(module)
+        print(f"\n  After lowering (linalg.matmul):\n{SEP}")
+        print(lowered_ir)
+
+        llvm_ir = codegen_ir(module)
+        print(f"\n  LLVM IR:\n{SEP}")
+        print(llvm_ir)
+
+        result = compile_and_run_tensor(module, "matmul_fn", shape)
+        print(f"\n  Executable output: A @ B = {result}")
+
+        self.assertIn("tensor_ops.matmul", source_ir)
+        self.assertIn("linalg.matmul", lowered_ir)
+        self.assertNotIn("tensor_ops.", lowered_ir)
+        self.assertIn("fmul", llvm_ir)
+        self.assertIn("getelementptr", llvm_ir)
+        self.assertEqual(len(result), 4)
+        for expected, actual in zip([58.0, 64.0, 139.0, 154.0], result):
+            self.assertAlmostEqual(expected, actual, places=4)
+        print(f"\n[PASS] matmul: A(2x3) @ B(3x2) = {result}")
 
 
 if __name__ == "__main__":

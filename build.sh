@@ -40,6 +40,7 @@ $PYTHON_CMD -m py_compile \
     tests.py \
     test_demo.py \
     tests/test_llvm_codegen.py \
+    tests/test_c_frontend.py \
     tests/driver.py
 
 echo ""
@@ -53,6 +54,10 @@ $PYTHON_CMD test_demo.py
 echo ""
 echo "Step 4: Running end-to-end LLVM codegen tests (tests/test_llvm_codegen.py)..."
 $PYTHON_CMD tests/test_llvm_codegen.py
+
+echo ""
+echo "Step 5: Running C frontend tests (tests/test_c_frontend.py)..."
+$PYTHON_CMD tests/test_c_frontend.py
 
 echo ""
 echo "======================================================================"
